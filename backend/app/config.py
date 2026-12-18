@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 
@@ -75,10 +76,7 @@ class Settings:
         )
         self.max_upload_size_bytes: int = self.max_upload_size_mb * 1024 * 1024
 
-        self.uploads_dir: Path = BASE_DIR / "uploads"
-        self.uploads_dir.mkdir(parents=True, exist_ok=True)
-        self.artifacts_dir: Path = self.uploads_dir / "artifacts"
-        self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+        self.uploads_dir, self.artifacts_dir, self.is_serverless = self._configure_storage_dirs()
 
         # Phase 3: Job sources & scheduling
         raw_boards = os.getenv("GREENHOUSE_BOARDS", "").strip()
@@ -118,6 +116,56 @@ class Settings:
                 "http://localhost:8000/integrations/gmail/callback",
             ).strip()
         )
+
+    @staticmethod
+    def _is_serverless_environment() -> bool:
+        """Detect Vercel or read-only serverless runtimes where BASE_DIR is not writable."""
+        return bool(
+            os.getenv("VERCEL")
+            or os.getenv("VERCEL_ENV")
+            or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+            or str(BASE_DIR).startswith("/var/task")
+        )
+
+    @classmethod
+    def _configure_storage_dirs(cls) -> tuple[Path, Path, bool]:
+        """Resolve writable runtime directories while preserving local dev paths.
+
+        On Vercel/serverless environments, /var/task is read-only so runtime files
+        use /tmp/applyflow/ (ephemeral — not assumed to persist across invocations).
+        MongoDB remains the source of truth for resume metadata and extracted text.
+        """
+        is_serverless = cls._is_serverless_environment()
+        if is_serverless:
+            uploads_dir = Path("/tmp/applyflow/uploads")
+        else:
+            uploads_dir = BASE_DIR / "uploads"
+        artifacts_dir = uploads_dir / "artifacts"
+
+        try:
+            uploads_dir.mkdir(parents=True, exist_ok=True)
+            artifacts_dir.mkdir(parents=True, exist_ok=True)
+            return uploads_dir, artifacts_dir, is_serverless
+        except OSError as exc:
+            fallback_uploads = Path(tempfile.gettempdir()) / "applyflow" / "uploads"
+            fallback_artifacts = fallback_uploads / "artifacts"
+            logger.warning(
+                "Storage directory %s is not writable (%s); falling back to %s",
+                uploads_dir,
+                exc,
+                fallback_uploads,
+            )
+            try:
+                fallback_uploads.mkdir(parents=True, exist_ok=True)
+                fallback_artifacts.mkdir(parents=True, exist_ok=True)
+            except OSError as fallback_exc:
+                logger.warning(
+                    "Fallback temp storage directory %s is not writable (%s); "
+                    "continuing without local disk cache.",
+                    fallback_uploads,
+                    fallback_exc,
+                )
+            return fallback_uploads, fallback_artifacts, True
 
     @staticmethod
     def _parse_int(env_name: str, default: int, minimum: int = 1) -> int:
