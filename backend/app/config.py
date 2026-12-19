@@ -56,6 +56,10 @@ class Settings:
             for origin in self.frontend_url.split(",")
             if origin.strip()
         ] or ["http://localhost:5173"]
+        # Always include the production ApplyFlow frontend origin alongside FRONTEND_URL.
+        for prod_origin in ("https://applyflow-blush-tau.vercel.app",):
+            if prod_origin not in base_origins:
+                base_origins.append(prod_origin)
         # Automatically include the matching loopback alias (localhost <-> 127.0.0.1) for local dev.
         expanded_origins: list[str] = []
         for origin in base_origins:
